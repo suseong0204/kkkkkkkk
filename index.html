@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2D 물리 시뮬레이션</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            touch-action: none; /* 모바일에서 스크롤 방지 */
+        }
+        canvas {
+            display: block;
+        }
+        /* 커스텀 스크롤바 (컨트롤 패널용) */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #1f2937; 
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #4b5563; 
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #6b7280; 
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white font-sans flex h-screen w-screen flex-col md:flex-row">
+
+    <!-- 컨트롤 패널 -->
+    <div class="w-full md:w-80 bg-gray-800 p-6 flex flex-col gap-6 shadow-2xl z-10 overflow-y-auto border-b md:border-b-0 md:border-r border-gray-700">
+        <div>
+            <h1 class="text-2xl font-bold text-blue-400 mb-1">물리 시뮬레이션</h1>
+            <p class="text-xs text-gray-400">화면을 드래그하여 공을 날려보세요!</p>
+        </div>
+
+        <!-- 설정 컨트롤 -->
+        <div class="flex flex-col gap-4">
+            <!-- 중력 -->
+            <div>
+                <div class="flex justify-between mb-1">
+                    <label class="text-sm font-medium text-gray-300">중력 (Gravity)</label>
+                    <span id="gravityVal" class="text-sm text-blue-400">0.5</span>
+                </div>
+                <input type="range" id="gravitySlider" min="-1" max="2" step="0.1" value="0.5" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer">
+            </div>
+
+            <!-- 반발력 -->
+            <div>
+                <div class="flex justify-between mb-1">
+                    <label class="text-sm font-medium text-gray-300">반발력 (Bounciness)</label>
+                    <span id="bounceVal" class="text-sm text-blue-400">0.8</span>
+                </div>
+                <input type="range" id="bounceSlider" min="0" max="1.5" step="0.1" value="0.8" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer">
+            </div>
+
+            <!-- 마찰력 -->
+            <div>
+                <div class="flex justify-between mb-1">
+                    <label class="text-sm font-medium text-gray-300">공기 저항 (Friction)</label>
+                    <span id="frictionVal" class="text-sm text-blue-400">0.99</span>
+                </div>
+                <input type="range" id="frictionSlider" min="0.9" max="1" step="0.01" value="0.99" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer">
+            </div>
+
+            <!-- 생성 크기 -->
+            <div>
+                <div class="flex justify-between mb-1">
+                    <label class="text-sm font-medium text-gray-300">공 크기 (Size)</label>
+                    <span id="sizeVal" class="text-sm text-blue-400">랜덤</span>
+                </div>
+                <input type="range" id="sizeSlider" min="10" max="60" step="1" value="0" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer">
+            </div>
+        </div>
+
+        <div class="mt-auto pt-4 flex flex-col gap-3">
+            <button id="clearBtn" class="w-full py-2 px-4 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg shadow-md transition duration-200">
+                화면 지우기
+            </button>
+            <button id="spawnBtn" class="w-full py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg shadow-md transition duration-200">
+                공 무작위 생성
+            </button>
+        </div>
+        
+        <div class="text-xs text-gray-500 mt-2 text-center">
+            마우스/터치로 당겨서 쏘기
+        </div>
+    </div>
+
+    <!-- 캔버스 영역 -->
+    <div class="flex-1 relative" id="canvasContainer">
+        <canvas id="simCanvas" class="w-full h-full cursor-crosshair"></canvas>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('simCanvas');
+        const ctx = canvas.getContext('2d');
+        const container = document.getElementById('canvasContainer');
+
+        // 물리 환경 설정
+        let physics = {
+            gravity: 0.5,
+            restitution: 0.8, // 반발 계수 (충돌 시 튕기는 정도)
+            friction: 0.99,   // 공기 저항 (1이면 저항 없음)
+            spawnSize: 0      // 0이면 랜덤
+        };
+
+        const balls = [];
+        const colors = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#a855f7', '#ec4899'];
+
+        // 상호작용 변수
+        let isDragging = false;
+        let dragStart = { x: 0, y: 0 };
+        let dragCurrent = { x: 0, y: 0 };
+
+        // 캔버스 크기 조정
+        function resize() {
+            canvas.width = container.clientWidth;
+            canvas.height = container.clientHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // 공 클래스
+        class Ball {
+            constructor(x, y, radius, vx = 0, vy = 0) {
+                this.x = x;
+                this.y = y;
+                this.radius = radius;
+                this.vx = vx;
+                this.vy = vy;
+                this.mass = radius * radius; // 질량은 넓이에 비례
+                this.color = colors[Math.floor(Math.random() * colors.length)];
+                this.restitution = physics.restitution;
+            }
+
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = this.color;
+                ctx.fill();
+                // 빛 반사 효과 (입체감)
+                ctx.beginPath();
+                ctx.arc(this.x - this.radius * 0.3, this.y - this.radius * 0.3, this.radius * 0.2, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                ctx.fill();
+            }
+
+            update() {
+                // 중력 및 마찰력 적용
+                this.vy += physics.gravity;
+                this.vx *= physics.friction;
+                this.vy *= physics.friction;
+
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // 벽 충돌 처리
+                if (this.x + this.radius > canvas.width) {
+                    this.x = canvas.width - this.radius;
+                    this.vx = -this.vx * this.restitution;
+                } else if (this.x - this.radius < 0) {
+                    this.x = this.radius;
+                    this.vx = -this.vx * this.restitution;
+                }
+
+                if (this.y + this.radius > canvas.height) {
+                    this.y = canvas.height - this.radius;
+                    this.vy = -this.vy * this.restitution;
+                    // 바닥에서 미끄러질 때 마찰력 추가 적용 (선택사항)
+                    this.vx *= 0.98;
+                } else if (this.y - this.radius < 0) {
+                    this.y = this.radius;
+                    this.vy = -this.vy * this.restitution;
+                }
+            }
+        }
+
+        // 두 공 사이의 충돌 감지 및 물리적 반발 계산
+        function resolveCollisions() {
+            for (let i = 0; i < balls.length; i++) {
+                for (let j = i + 1; j < balls.length; j++) {
+                    let b1 = balls[i];
+                    let b2 = balls[j];
+
+                    let dx = b2.x - b1.x;
+                    let dy = b2.y - b1.y;
+                    let distance = Math.hypot(dx, dy);
+                    let minDist = b1.radius + b2.radius;
+
+                    if (distance < minDist) {
+                        // 1. 위치 보정 (파고드는 현상 방지)
+                        let overlap = minDist - distance;
+                        let nx = dx / distance;
+                        let ny = dy / distance;
+
+                        let totalMass = b1.mass + b2.mass;
+                        let m1Ratio = b2.mass / totalMass;
+                        let m2Ratio = b1.mass / totalMass;
+
+                        b1.x -= nx * overlap * m1Ratio;
+                        b1.y -= ny * overlap * m1Ratio;
+                        b2.x += nx * overlap * m2Ratio;
+                        b2.y += ny * overlap * m2Ratio;
+
+                        // 2. 속도 보정 (탄성 충돌)
+                        let dvx = b2.vx - b1.vx;
+                        let dvy = b2.vy - b1.vy;
+                        
+                        // 법선(normal) 방향의 속도
+                        let velAlongNormal = dvx * nx + dvy * ny;
+
+                        // 서로 멀어지고 있다면 충돌 계산 생략
+                        if (velAlongNormal > 0) continue;
+
+                        // 두 공의 평균 반발 계수 사용
+                        let e = (b1.restitution + b2.restitution) / 2;
+
+                        // 충격량(Impulse) 스칼라 계산
+                        let j = -(1 + e) * velAlongNormal;
+                        j /= (1 / b1.mass + 1 / b2.mass);
+
+                        // 속도 적용
+                        let impulseX = j * nx;
+                        let impulseY = j * ny;
+
+                        b1.vx -= impulseX / b1.mass;
+                        b1.vy -= impulseY / b1.mass;
+                        b2.vx += impulseX / b2.mass;
+                        b2.vy += impulseY / b2.mass;
+                    }
+                }
+            }
+        }
+
+        // 애니메이션 루프
+        function animate() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // 공 업데이트 및 그리기
+            for (let ball of balls) {
+                ball.restitution = physics.restitution; // 슬라이더 값 실시간 반영
+                ball.update();
+                ball.draw();
+            }
+
+            // 충돌 처리 (안정성을 위해 여러 번 반복 가능하지만 기본 1번 수행)
+            resolveCollisions();
+
+            // 드래그 중일 때 궤적 선 그리기
+            if (isDragging) {
+                ctx.beginPath();
+                ctx.moveTo(dragStart.x, dragStart.y);
+                ctx.lineTo(dragCurrent.x, dragCurrent.y);
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+                ctx.lineWidth = 4;
+                ctx.setLineDash([10, 10]);
+                ctx.stroke();
+                ctx.setLineDash([]); // 원래대로 복구
+                
+                // 생성될 공의 임시 위치 표시
+                let tempRadius = physics.spawnSize === 0 ? 25 : physics.spawnSize; // 기본 크기
+                ctx.beginPath();
+                ctx.arc(dragStart.x, dragStart.y, tempRadius, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // 쏘는 힘(파워) 계산 및 텍스트 표시
+                let dx = dragStart.x - dragCurrent.x;
+                let dy = dragStart.y - dragCurrent.y;
+                let power = Math.hypot(dx, dy) * 0.15; // 실제 적용되는 속도 비율
+
+                ctx.fillStyle = '#60a5fa'; // 가시성 좋은 파란색
+                ctx.font = 'bold 16px sans-serif';
+                ctx.fillText(`파워: ${power.toFixed(1)}`, dragStart.x + tempRadius + 15, dragStart.y + 5);
+            }
+
+            requestAnimationFrame(animate);
+        }
+
+        // 입력 이벤트 처리 (마우스 및 터치)
+        function getPos(e) {
+            const rect = canvas.getBoundingClientRect();
+            let clientX = e.clientX;
+            let clientY = e.clientY;
+            
+            if (e.touches && e.touches.length > 0) {
+                clientX = e.touches[0].clientX;
+                clientY = e.touches[0].clientY;
+            }
+
+            return {
+                x: clientX - rect.left,
+                y: clientY - rect.top
+            };
+        }
+
+        function handleStart(e) {
+            e.preventDefault();
+            isDragging = true;
+            const pos = getPos(e);
+            dragStart = { ...pos };
+            dragCurrent = { ...pos };
+        }
+
+        function handleMove(e) {
+            if (!isDragging) return;
+            e.preventDefault();
+            dragCurrent = getPos(e);
+        }
+
+        function handleEnd(e) {
+            if (!isDragging) return;
+            isDragging = false;
+            
+            // 새 총알(공) 발사!
+            let dx = dragStart.x - dragCurrent.x;
+            let dy = dragStart.y - dragCurrent.y;
+            
+            // 속도 조정 (선 길이에 비례)
+            let vx = dx * 0.15;
+            let vy = dy * 0.15;
+            
+            let radius = physics.spawnSize === 0 ? (Math.random() * 30 + 10) : physics.spawnSize;
+            
+            // 화면 밖으로 쏘는 것 방지
+            if (dragStart.x > 0 && dragStart.x < canvas.width && dragStart.y > 0 && dragStart.y < canvas.height) {
+                balls.push(new Ball(dragStart.x, dragStart.y, radius, vx, vy));
+            }
+        }
+
+        // 이벤트 리스너 등록
+        canvas.addEventListener('mousedown', handleStart);
+        canvas.addEventListener('mousemove', handleMove);
+        window.addEventListener('mouseup', handleEnd); // 캔버스 밖에서 놓아도 적용되게 window에 등록
+
+        canvas.addEventListener('touchstart', handleStart, {passive: false});
+        canvas.addEventListener('touchmove', handleMove, {passive: false});
+        window.addEventListener('touchend', handleEnd);
+
+        // UI 컨트롤 이벤트 리스너
+        document.getElementById('gravitySlider').addEventListener('input', (e) => {
+            physics.gravity = parseFloat(e.target.value);
+            document.getElementById('gravityVal').innerText = physics.gravity.toFixed(1);
+        });
+
+        document.getElementById('bounceSlider').addEventListener('input', (e) => {
+            physics.restitution = parseFloat(e.target.value);
+            document.getElementById('bounceVal').innerText = physics.restitution.toFixed(1);
+        });
+
+        document.getElementById('frictionSlider').addEventListener('input', (e) => {
+            physics.friction = parseFloat(e.target.value);
+            document.getElementById('frictionVal').innerText = physics.friction.toFixed(2);
+        });
+
+        document.getElementById('sizeSlider').addEventListener('input', (e) => {
+            physics.spawnSize = parseInt(e.target.value);
+            document.getElementById('sizeVal').innerText = physics.spawnSize === 0 ? "랜덤" : physics.spawnSize;
+        });
+
+        document.getElementById('clearBtn').addEventListener('click', () => {
+            balls.length = 0; // 배열 비우기
+        });
+
+        document.getElementById('spawnBtn').addEventListener('click', () => {
+            let radius = physics.spawnSize === 0 ? (Math.random() * 30 + 10) : physics.spawnSize;
+            let x = Math.random() * (canvas.width - radius * 2) + radius;
+            let y = Math.random() * (canvas.height / 2); // 위쪽 절반에서 주로 생성
+            let vx = (Math.random() - 0.5) * 10;
+            let vy = (Math.random() - 0.5) * 10;
+            balls.push(new Ball(x, y, radius, vx, vy));
+        });
+
+        // 초기 시작
+        animate();
+        
+        // 시작할 때 공 몇 개 떨어뜨려주기
+        setTimeout(() => {
+            for(let i=0; i<5; i++) {
+                document.getElementById('spawnBtn').click();
+            }
+        }, 500);
+
+    </script>
+</body>
+</html>
